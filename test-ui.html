@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="UTF-8"></head><body>
+<div id="host"></div>
+<pre id="result">running</pre>
+<script>
+const log = [];
+let pass = 0, fail = 0;
+function check(name, actual, expected) {
+	const a = JSON.stringify(actual), e = JSON.stringify(expected);
+	if (a === e) { pass++; log.push('PASS ' + name); }
+	else { fail++; log.push('FAIL ' + name + '\n   expected: ' + e + '\n   actual:   ' + a); }
+}
+// 握りつぶされたエラーも結果に出す
+window.addEventListener('error', (e) => log.push('WINDOW ERROR ' + e.message));
+window.addEventListener('unhandledrejection', (e) => log.push('UNHANDLED ' + e.reason));
+
+function report() {
+	document.getElementById('result').textContent =
+		log.join('\n') + '\n\n=== ' + pass + ' passed, ' + fail + ' failed ===';
+}
+
+function loadScript(src) {
+	return new Promise((res, rej) => {
+		const s = document.createElement('script');
+		s.src = src; s.onload = res; s.onerror = () => rej(new Error('load failed: ' + src));
+		document.body.append(s);
+	});
+}
+
+async function main() {
+	try {
+		// index.html の <main> を取り込んで、app.js が期待する DOM を用意する
+		const indexHtml = await (await fetch('index.html')).text();
+		const doc = new DOMParser().parseFromString(indexHtml, 'text/html');
+		document.getElementById('host').append(...doc.body.children);
+
+		localStorage.clear();
+		await loadScript('schema.js');
+		await loadScript('convert.js');
+		await loadScript('app.js');
+
+		// 初期描画
+		check('form rendered sections', document.querySelectorAll('#form details').length,
+			CATEGORIES.length + 1);
+		check('all fields rendered',
+			document.querySelectorAll('#form [data-field]').length, SCHEMA.length);
+		check('initial source all default',
+			Object.values(state.source).every((s) => s === 'default'), true);
+
+		// scene.xml をドロップしたのと同じ経路を通す
+		const sceneText = await (await fetch('samples/scene.xml')).text();
+		const file = new File([sceneText], 'scene.xml', { type: 'text/xml' });
+		await handleFile(file);
+
+		check('status is ok', document.getElementById('status').className, 'status status-ok');
+		check('status mentions filename',
+			document.getElementById('status').textContent.includes('scene.xml'), true);
+		check('seed value in state', state.values.seed, '12738');
+		check('seed badge is scene', state.source.seed, 'scene');
+		check('port badge still default', state.source.port, 'default');
+
+		// 省略された bool も scene 由来として扱われること
+		check('omitted bool marked as scene', state.source.third_person, 'scene');
+		check('omitted bool value', state.values.third_person, true);
+		check('omitted bool badge text',
+			document.querySelector('[data-badge-for="third_person"]').textContent, 'scene 由来');
+		check('omitted bool checkbox reflects',
+			document.getElementById('f-third_person').checked, true);
+		check('renamed setting mapped', state.values.infinite_resources, true);
+		check('renamed setting marked scene', state.source.infinite_resources, 'scene');
+
+		// 入力欄に反映されているか
+		check('seed input reflects value',
+			document.getElementById('f-seed').value, '12738');
+		check('unlock_all_islands checkbox checked',
+			document.getElementById('f-unlock_all_islands').checked, true);
+		check('playlists textarea lines',
+			document.getElementById('f-playlists').value.split('\n').length, 6);
+		check('badge element text',
+			document.querySelector('[data-badge-for="seed"]').textContent, 'scene 由来');
+
+		// 手入力で source が edited に変わるか
+		const portInput = document.getElementById('f-port');
+		portInput.value = '25599';
+		portInput.dispatchEvent(new Event('input'));
+		check('port updated', state.values.port, 25599);
+		check('port badge edited', state.source.port, 'edited');
+		check('port badge text updated',
+			document.querySelector('[data-badge-for="port"]').textContent, '編集済み');
+
+		// チェックボックスの手入力
+		const cb = document.getElementById('f-lightning');
+		cb.checked = true;
+		cb.dispatchEvent(new Event('change'));
+		check('lightning updated', state.values.lightning, true);
+
+		// リスト入力
+		const admins = document.getElementById('f-admins');
+		// 実在の ID はリポジトリに残さない。ダミーで十分な検証になる
+		admins.value = '10000000000000001\n  10000000000000002  \n\n';
+		admins.dispatchEvent(new Event('input'));
+		check('admins trimmed and filtered', state.lists.admins,
+			['10000000000000001', '10000000000000002']);
+
+		// ドロップダウン
+		const sel = document.getElementById('f-physics_timestep');
+		check('select is a select element', sel.tagName, 'SELECT');
+		check('select option count', sel.options.length, 4);
+		check('select option labels',
+			[...sel.options].map((o) => o.textContent),
+			['Auto（自動）', 'Low（低）', 'Medium（中）', 'High（高）']);
+		sel.value = '180';
+		sel.dispatchEvent(new Event('change'));
+		check('select updates state', state.values.physics_timestep, 180);
+		check('select badge edited', state.source.physics_timestep, 'edited');
+		const fish = document.getElementById('f-fish_spawn_rate');
+		check('fish select option count', fish.options.length, 4);
+
+		// 生成物の検証
+		const xml = buildConfigXml(state.values, state.lists);
+		check('xml has declaration', xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), true);
+		check('xml has edited port', xml.includes('port="25599"'), true);
+		check('xml has scene seed', xml.includes('seed="12738"'), true);
+		check('xml has select value', xml.includes('physics_timestep="180"'), true);
+		// 空になってよいのは password だけ（パスワードなしを表す）
+		check('only password may be empty',
+			[...parseXml(xml).documentElement.attributes]
+				.filter((a) => a.value === '').map((a) => a.name),
+			['password']);
+		check('xml has 2 admins', (xml.match(/<id value=/g) || []).length, 2);
+		check('empty lists self-closed', xml.includes('<whitelist/>'), true);
+		check('xml reparses', extractFromConfig(parseXml(xml)).values.port, 25599);
+
+		// localStorage の保存と復元
+		check('saved to localStorage',
+			JSON.parse(localStorage.getItem('sw-server-config-converter')).values.port, 25599);
+		check('load() restores', (() => {
+			state.values.port = 1; load(); return state.values.port;
+		})(), 25599);
+
+		// 特殊文字のエスケープ
+		const esc = buildConfigXml({ ...state.values, name: 'A & B <"test">' }, state.lists);
+		check('name escaped', esc.includes('name="A &amp; B &lt;&quot;test&quot;&gt;"'), true);
+		check('escaped xml reparses',
+			extractFromConfig(parseXml(esc)).values.name, 'A & B <"test">');
+
+		// server_config.xml を読み込んだ場合
+		const cfgText = await (await fetch('samples/server_config.xml')).text();
+		await handleFile(new File([cfgText], 'server_config.xml', { type: 'text/xml' }));
+		check('config load sets source', state.source.port, 'config');
+		check('config load overwrites port', state.values.port, 25564);
+		check('config badge text',
+			document.querySelector('[data-badge-for="port"]').textContent, '設定ファイル由来');
+		check('config admins loaded', state.lists.admins.length, 2);
+
+		// 不正なファイル
+		await handleFile(new File(['<foo/>'], 'bad.xml', { type: 'text/xml' }));
+		check('bad root shows error',
+			document.getElementById('status').className, 'status status-error');
+		await handleFile(new File(['not xml at all <<<'], 'bad2.xml', { type: 'text/xml' }));
+		check('malformed shows error',
+			document.getElementById('status').className, 'status status-error');
+	} catch (e) {
+		fail++;
+		log.push('EXCEPTION ' + e.message + '\n' + e.stack);
+	}
+	report();
+}
+main();
+</script>
+</body></html>

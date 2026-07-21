@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"></head><body>
+<pre id="out">running</pre>
+<script src="schema.js"></script>
+<script src="convert.js"></script>
+<script>
+const log = [];
+let pass = 0, fail = 0;
+function check(name, actual, expected) {
+	const a = JSON.stringify(actual), e = JSON.stringify(expected);
+	if (a === e) { pass++; log.push('PASS ' + name); }
+	else { fail++; log.push('FAIL ' + name + '\n   expected: ' + e + '\n   actual:   ' + a); }
+}
+
+async function main() {
+	try {
+		// --- サニタイザ単体テスト ---
+		check('numeric attr renamed',
+			sanitizeAttributeNames('<transform 30="-12000" 31="-1.125"/>'),
+			'<transform _30="-12000" _31="-1.125"/>');
+		check('normal attrs untouched',
+			sanitizeAttributeNames('<vehicle id="1" is_mission="true"/>'),
+			'<vehicle id="1" is_mission="true"/>');
+		// 値の中に "30=" があっても書き換えてはいけない
+		check('value containing attr-like text untouched',
+			sanitizeAttributeNames('<a tags="name=supply 30=&quot;x&quot;" 12="y"/>'),
+			'<a tags="name=supply 30=&quot;x&quot;" _12="y"/>');
+		// テキストノード中の "30=" も対象外
+		check('text node untouched',
+			sanitizeAttributeNames('<a>foo 30="bar"</a>'),
+			'<a>foo 30="bar"</a>');
+		check('declaration untouched',
+			sanitizeAttributeNames('<?xml version="1.0" encoding="UTF-8"?><a 1="b"/>'),
+			'<?xml version="1.0" encoding="UTF-8"?><a _1="b"/>');
+		check('comment untouched',
+			sanitizeAttributeNames('<!-- 30="x" --><a/>'),
+			'<!-- 30="x" --><a/>');
+		check('closing tag untouched',
+			sanitizeAttributeNames('<a 30="x"></a>'),
+			'<a _30="x"></a>');
+		check('single quotes handled',
+			sanitizeAttributeNames("<a 30='x > y' b='2'/>"),
+			"<a _30='x > y' b='2'/>");
+
+		// --- 実ファイルでの往復テスト ---
+		const base = 'samples/';
+		const sceneText = await (await fetch(base + 'scene.xml')).text();
+		const configText = await (await fetch(base + 'server_config.xml')).text();
+
+		const t0 = performance.now();
+		const sceneDoc = parseXml(sceneText);
+		log.push('INFO scene.xml parsed in ' + Math.round(performance.now() - t0) + 'ms, ' +
+			sceneText.length + ' bytes');
+
+		const s = extractFromScene(sceneDoc);
+		check('scene seed', s.values.seed, '12738');
+		check('scene starting_currency', s.values.starting_currency, 20000);
+		check('scene base_island', s.values.base_island, 'data/tiles/mega_island_12_6.xml');
+		check('scene unlock_all_islands', s.values.unlock_all_islands, true);
+		check('scene infinite_ammo', s.values.infinite_ammo, true);
+		check('scene no_clip', s.values.no_clip, true);
+		check('scene cleanup_vehicle', s.values.cleanup_vehicle, true);
+		check('scene clear_fow', s.values.clear_fow, true);
+		check('scene override_weather', s.values.override_weather, true);
+		check('scene override_time', s.values.override_time, true);
+		check('scene override_wind', s.values.override_wind, true);
+		check('scene dlc bits', [s.values.dlc_weapons, s.values.dlc_arid, s.values.dlc_space],
+			[true, true, true]);
+		check('scene playlists count', s.lists.playlists.length, 6);
+		check('scene mods count', s.lists.mods.length, 2);
+		// サンプルの実パスはリポジトリに残さないので、形だけ確認する
+		check('scene playlist[0] looks like a path',
+			/[\\/]playlist$/.test(s.lists.playlists[0]), true);
+
+		// 名前が違う設定の対応付け
+		check('infinite_money -> infinite_resources', s.values.infinite_resources, true);
+		check('creative_menu -> settings_menu', s.values.settings_menu, true);
+		check('unlock_components NOT mapped', 'unlock_components' in s.values, false);
+
+		// 省略された bool は既定値（＝観測値の反対）が入り、scene 由来として扱う
+		check('omitted third_person defaults true', s.values.third_person, true);
+		check('omitted vehicle_damage defaults false', s.values.vehicle_damage, false);
+		check('omitted sharks -> aggressive_animals false', s.values.aggressive_animals, false);
+		check('omitted megalodon -> sea_monsters false', s.values.sea_monsters, false);
+		check('dev_goto -> map_teleport true', s.values.map_teleport, true);
+		check('auto_refuel passed through', s.values.auto_refuel, true);
+		check('omitted host_lock -> settings_menu_lock true', s.values.settings_menu_lock, true);
+		check('omitted vehicle_spawning -> vehicle_spawn true', s.values.vehicle_spawn, true);
+		check('all scene bools present', SCENE_BOOLS.every((e) => e.config in s.values), true);
+		check('day_length absent in scene.xml', 'day_length' in s.values, false);
+
+		// --- other_scene.xml：属性が多く書き出されているパターン ---
+		const otherText = await (await fetch(base + 'other_scene.xml')).text();
+		const o = extractFromScene(parseXml(otherText));
+		check('other seed', o.values.seed, '28762');
+		check('other base_island', o.values.base_island, 'data/tiles/arid_island_26_14.xml');
+		check('other day_length', o.values.day_length, 1);
+		check('other third_person explicit false', o.values.third_person, false);
+		check('other vehicle_damage explicit true', o.values.vehicle_damage, true);
+		check('other npc_damage explicit true', o.values.npc_damage, true);
+		check('other sharks -> aggressive_animals true', o.values.aggressive_animals, true);
+		check('other omitted megalodon -> sea_monsters false', o.values.sea_monsters, false);
+		check('other omitted dev_goto -> map_teleport false', o.values.map_teleport, false);
+		check('other auto_refuel true', o.values.auto_refuel, true);
+		// scene には昼夜の区別が無いので night_length にも day_length を入れる
+		check('other night_length mirrors day_length', o.values.night_length, 1);
+		check('scene.xml has neither day nor night length',
+			['day_length', 'night_length'].filter((k) => k in s.values), []);
+		check('other fast_travel explicit false', o.values.fast_travel, false);
+		check('other lightning explicit true', o.values.lightning, true);
+		check('other show_name_plates explicit false', o.values.show_name_plates, false);
+		check('other host_lock=false -> settings_menu_lock false', o.values.settings_menu_lock, false);
+		check('other vehicle_spawning=false -> vehicle_spawn false', o.values.vehicle_spawn, false);
+		check('other respawning explicit false', o.values.respawning, false);
+		check('other ceasefire explicit true', o.values.ceasefire, true);
+		check('other infinite_batteries explicit true', o.values.infinite_batteries, true);
+		// other_scene で省略されているもの＝既定値
+		check('other omitted unlock_all_islands false', o.values.unlock_all_islands, false);
+		check('other omitted no_clip false', o.values.no_clip, false);
+		check('other omitted cleanup_vehicle false', o.values.cleanup_vehicle, false);
+		check('other playlists empty', o.lists.playlists, []);
+
+		// 2つのサンプルで明示された値が食い違わないこと（既定値の推定根拠）
+		const conflicts = [];
+		for (const entry of SCENE_BOOLS) {
+			const a = s.values[entry.config], b = o.values[entry.config];
+			// 両方とも「省略により既定値」だった場合は比較対象にならないので、
+			// ここでは単に両サンプルが同じ既定値解釈をしているかだけ見る
+			if (a === undefined || b === undefined) conflicts.push(entry.config);
+		}
+		check('every scene bool resolved in both samples', conflicts, []);
+
+		// --- 既存 server_config の読み込み ---
+		const cfg = extractFromConfig(parseXml(configText));
+		check('config port', cfg.values.port, 25564);
+		// 個別の文字列はサンプル由来なので直接書かず、XML の属性値と突き合わせる
+		const cfgRoot = parseXml(configText).documentElement;
+		const mismatched = [];
+		for (const attr of cfgRoot.attributes) {
+			const field = SCHEMA_BY_KEY[attr.name];
+			if (!field) { mismatched.push(attr.name + ' (未知の属性)'); continue; }
+			if (String(cfg.values[attr.name]) !== attr.value) mismatched.push(attr.name);
+		}
+		check('every config attribute parsed correctly', mismatched, []);
+		check('config name non-empty', cfg.values.name.length > 0, true);
+		check('config vehicle_damage', cfg.values.vehicle_damage, false);
+		check('config physics_timestep', cfg.values.physics_timestep, 120);
+		check('config admins', cfg.lists.admins.length, 2);
+		check('config authorized', cfg.lists.authorized.length, 21);
+		check('config blacklist empty', cfg.lists.blacklist, []);
+		check('config playlists', cfg.lists.playlists.length, 6);
+		check('config mods', cfg.lists.mods.length, 2);
+
+		// --- 往復: 読んで書き戻したとき、元の属性がすべて同じ値で残ること ---
+		// fish_spawn_rate のようにサンプルに無い属性は新たに増えるため、
+		// バイト一致ではなく「元にあったものが失われていないか」を見る。
+		const rebuilt = buildConfigXml(cfg.values, cfg.lists);
+		const origRoot = parseXml(configText).documentElement;
+		const newRoot = parseXml(rebuilt).documentElement;
+		const lost = [];
+		for (const attr of origRoot.attributes) {
+			if (newRoot.getAttribute(attr.name) !== attr.value) {
+				lost.push(attr.name + ': ' + attr.value + ' -> ' + newRoot.getAttribute(attr.name));
+			}
+		}
+		check('round-trip preserves every original attribute', lost, []);
+		const added = [...newRoot.attributes].map((a) => a.name)
+			.filter((n) => !origRoot.hasAttribute(n));
+		check('round-trip only adds known-new attrs', added.sort(),
+			['auto_refuel', 'fish_spawn_rate']);
+		check('round-trip preserves child lists',
+			rebuilt.includes('<id value="' + cfg.lists.admins[0] + '"/>') &&
+			(rebuilt.match(/<id value=/g) || []).length === 23, true);
+
+		// --- 生成物が再パースできるか ---
+		// サンプルに無い fish_spawn_rate は既定値で補われるので、そこだけ別に確認する
+		const reparsed = extractFromConfig(parseXml(rebuilt));
+		check('missing key filled with default', reparsed.values.fish_spawn_rate,
+			SCHEMA_BY_KEY.fish_spawn_rate.def);
+		check('missing auto_refuel filled with default', reparsed.values.auto_refuel,
+			SCHEMA_BY_KEY.auto_refuel.def);
+		delete reparsed.values.fish_spawn_rate;
+		delete reparsed.values.auto_refuel;
+		check('rebuilt reparses to same values', reparsed.values, cfg.values);
+
+		// --- ドキュメント記載の全パラメータを網羅しているか ---
+		const md = await (await fetch(base + 'server_config_parameters.md')).text();
+		const documented = [...md.matchAll(/^(\w+)=/gm)].map((m) => m[1]);
+		check('md has expected param count', documented.length > 30, true);
+		check('all documented params in SCHEMA',
+			documented.filter((k) => !(k in SCHEMA_BY_KEY)), []);
+		check('fish_spawn_rate in SCHEMA', 'fish_spawn_rate' in SCHEMA_BY_KEY, true);
+		check('select options exported',
+			SCHEMA_BY_KEY.physics_timestep.options.map((o) => o.value), [0, 90, 120, 180]);
+
+		// select 値の往復
+		const selXml = buildConfigXml(
+			{ ...cfg.values, physics_timestep: 180, fish_spawn_rate: 3 }, cfg.lists);
+		check('select written as number', selXml.includes('physics_timestep="180"'), true);
+		check('fish_spawn_rate written', selXml.includes('fish_spawn_rate="3"'), true);
+		check('select reparses',
+			extractFromConfig(parseXml(selXml)).values.fish_spawn_rate, 3);
+
+		// --- エラー処理 ---
+		try { extractFromScene(parseXml(configText)); check('wrong-root rejected', false, true); }
+		catch (e) { check('wrong-root rejected', e.message.includes('scene.xml'), true); }
+	} catch (e) {
+		fail++;
+		log.push('EXCEPTION ' + e.message + '\n' + e.stack);
+	}
+	document.getElementById('out').textContent =
+		log.join('\n') + '\n\n=== ' + pass + ' passed, ' + fail + ' failed ===';
+}
+main();
+</script>
+</body></html>

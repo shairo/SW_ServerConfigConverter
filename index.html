@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stormworks server_config.xml コンバータ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+	<h1>Stormworks <code>server_config.xml</code> コンバータ</h1>
+	<p class="lead">
+		セーブデータの <code>scene.xml</code> を読み込んで、専用サーバー用の <code>server_config.xml</code> を生成します。
+		既存の <code>server_config.xml</code> を読み込んで編集し直すこともできます。
+		すべてブラウザ内で処理され、ファイルはどこにも送信されません。
+	</p>
+</header>
+
+<main>
+	<section id="drop-zone" class="drop-zone">
+		<input type="file" id="file-input" accept=".xml" hidden>
+		<p class="drop-title">ここに XML をドラッグ＆ドロップ</p>
+		<p class="drop-sub">または <button type="button" id="browse-btn" class="link-btn">ファイルを選択</button></p>
+		<p class="drop-hint"><code>scene.xml</code> / <code>server_config.xml</code> のどちらでも自動判別します</p>
+	</section>
+
+	<div id="status" class="status" hidden></div>
+
+	<section class="legend">
+		<span class="badge badge-scene">scene 由来</span> 読み込んだファイルの値
+		<span class="badge badge-default">デフォルト</span> 未取得のため既定値
+		<span class="badge badge-edited">編集済み</span> 手入力した値
+	</section>
+
+	<form id="form"></form>
+
+	<section class="actions">
+		<button type="button" id="download-btn" class="primary">server_config.xml をダウンロード</button>
+		<button type="button" id="preview-btn">プレビュー</button>
+		<button type="button" id="reset-btn" class="ghost">すべてリセット</button>
+	</section>
+
+	<details id="preview-wrap" hidden>
+		<summary>生成される XML</summary>
+		<pre id="preview"></pre>
+	</details>
+</main>
+
+<footer>
+	<p>
+		Stormworks はデフォルト値の属性を <code>scene.xml</code> に保存しないことがあります。
+		「デフォルト」バッジの項目は scene から取得できなかったものなので、必要に応じて手で確認してください。
+	</p>
+</footer>
+
+<script src="schema.js"></script>
+<script src="convert.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
